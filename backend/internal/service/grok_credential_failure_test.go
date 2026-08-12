@@ -21,6 +21,20 @@ type grokCredentialPersistingRepo struct {
 	*tokenRefreshAccountRepo
 }
 
+func TestClassifyGrokCredentialFailureBillingExhaustionIsTransient(t *testing.T) {
+	account := expiredGrokOAuthAccountForCredentialTest(9901)
+	for _, message := range []string{
+		"Grok OAuth refresh failed: spending limit reached",
+		"included free usage exhausted",
+		"credits exhausted",
+	} {
+		class := classifyGrokCredentialFailure(account, errors.New(message))
+		require.Equal(t, GrokCredentialReasonRefreshTransient, class.reason, message)
+		require.True(t, class.transient, message)
+		require.False(t, class.permanent, message)
+	}
+}
+
 func (r *grokCredentialPersistingRepo) SetError(ctx context.Context, id int64, message string) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -1546,7 +1560,7 @@ func TestCredentialFailureCASMissDoesNotRecoverIneligibleLatestCredential(t *tes
 
 func TestGetRequestCredentialSharedCredentialPersistenceFailureStopsWithoutAccountMutation(t *testing.T) {
 	account := expiredGrokOAuthAccountForCredentialTest(782)
-	repo := &tokenRefreshAccountRepo{updateErr: errors.New("database unavailable")}
+	repo := &tokenRefreshAccountRepo{conditionalSuccessErr: errors.New("database unavailable")}
 	repo.accountsByID = map[int64]*Account{account.ID: account}
 	cache := &grokTokenCacheForProviderTest{lockResult: true}
 	provider := NewGrokTokenProvider(repo, cache)
@@ -1565,7 +1579,8 @@ func TestGetRequestCredentialSharedCredentialPersistenceFailureStopsWithoutAccou
 	require.Equal(t, GatewayFailureScopeProvider, failoverErr.Scope)
 	require.Equal(t, GrokCredentialReasonProviderDown, failoverErr.Reason)
 	require.Equal(t, NextAccountStop, failoverErr.NextAccountAction)
-	require.Equal(t, 1, repo.updateCredentialsCalls)
+	require.Equal(t, 1, repo.conditionalSuccessCalls)
+	require.Zero(t, repo.updateCredentialsCalls)
 	require.Zero(t, repo.setErrorCalls)
 	require.Zero(t, repo.setTempUnschedCalls)
 	require.Empty(t, cache.deletedKeys)
